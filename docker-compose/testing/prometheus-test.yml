@@ -1,0 +1,82 @@
+# Prometheus configuration for testing environment
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  # - "first_rules.yml"
+  # - "second_rules.yml"
+
+scrape_configs:
+  # Prometheus itself
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Test microservices
+  - job_name: 'test-user-service'
+    static_configs:
+      - targets: ['test-user-service:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  - job_name: 'test-product-service'
+    static_configs:
+      - targets: ['test-product-service:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  - job_name: 'test-order-service'
+    static_configs:
+      - targets: ['test-order-service:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  - job_name: 'test-payment-service'
+    static_configs:
+      - targets: ['test-payment-service:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  - job_name: 'test-notification-service'
+    static_configs:
+      - targets: ['test-notification-service:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  # Test platform services
+  - job_name: 'test-service-discovery'
+    static_configs:
+      - targets: ['test-service-discovery:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  - job_name: 'test-circuit-breaker'
+    static_configs:
+      - targets: ['test-circuit-breaker:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  - job_name: 'test-load-balancer'
+    static_configs:
+      - targets: ['test-load-balancer:8080']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  # Infrastructure services
+  - job_name: 'test-postgres'
+    static_configs:
+      - targets: ['test-postgres:5432']
+    scrape_interval: 30s
+
+  - job_name: 'test-redis'
+    static_configs:
+      - targets: ['test-redis:6379']
+    scrape_interval: 30s
+
+  - job_name: 'test-rabbitmq'
+    static_configs:
+      - targets: ['test-rabbitmq:15672']
+    metrics_path: /api/metrics
+    scrape_interval: 30s

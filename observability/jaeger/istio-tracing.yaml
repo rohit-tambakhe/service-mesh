@@ -1,0 +1,314 @@
+# Istio Telemetry Configuration for Jaeger Tracing
+apiVersion: telemetry.istio.io/v1alpha1
+kind: Telemetry
+metadata:
+  name: jaeger-tracing
+  namespace: istio-system
+spec:
+  tracing:
+  - providers:
+    - name: jaeger
+  - customTags:
+      http.url:
+        header:
+          name: ":path"
+      http.method:
+        header:
+          name: ":method"
+      http.status_code:
+        header:
+          name: ":status"
+      user.id:
+        header:
+          name: "x-user-id"
+      request.id:
+        header:
+          name: "x-request-id"
+---
+# Extension Provider Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: istio
+  namespace: istio-system
+data:
+  mesh: |
+    defaultConfig:
+      proxyStatsMatcher:
+        inclusionRegexps:
+        - ".*outlier_detection.*"
+        - ".*circuit_breakers.*"
+        - ".*upstream_rq_retry.*"
+        - ".*upstream_rq_pending.*"
+        - ".*_cx_.*"
+        exclusionRegexps:
+        - ".*osconfig.*"
+      tracing:
+        sampling: 1.0
+        max_path_tag_length: 256
+        custom_tags:
+          http.url:
+            header:
+              name: ":path"
+          http.method:
+            header:
+              name: ":method"
+          http.status_code:
+            header:
+              name: ":status"
+          user.id:
+            header:
+              name: "x-user-id"
+          request.id:
+            header:
+              name: "x-request-id"
+    extensionProviders:
+    - name: jaeger
+      envoyOtelAls:
+        service: jaeger-collector.monitoring.svc.cluster.local
+        port: 4317
+    - name: prometheus
+      prometheus:
+        configOverride:
+          metric_relabeling_configs:
+          - source_labels: [__name__]
+            regex: 'istio_.*'
+            target_label: __tmp_istio_metric
+          - source_labels: [__tmp_istio_metric]
+            regex: '.*'
+            target_label: __name__
+            replacement: '${1}'
+---
+# Application-level tracing configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tracing-config
+  namespace: microservices
+data:
+  jaeger.yaml: |
+    # Jaeger configuration for Go applications
+    jaeger:
+      service_name: ${SERVICE_NAME}
+      sampler:
+        type: const
+        param: 1  # Sample all traces in development
+      reporter:
+        log_spans: false
+        buffer_flush_interval: 1s
+        queue_size: 1000
+        local_agent_host_port: jaeger-agent.monitoring.svc.cluster.local:6831
+      headers:
+        jaeger_debug_header: jaeger-debug-id
+        jaeger_baggage_header: jaeger-baggage
+        trace_context_header_name: uber-trace-id
+      baggage_restrictions:
+        deny_baggage_on_initialization_failure: false
+        host_port: jaeger-agent.monitoring.svc.cluster.local:5778
+---
+# Sampling configuration for production
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jaeger-sampling
+  namespace: monitoring
+data:
+  sampling.json: |
+    {
+      "service_strategies": [
+        {
+          "service": "user-service",
+          "type": "probabilistic",
+          "param": 0.1,
+          "max_traces_per_second": 100,
+          "operation_strategies": [
+            {
+              "operation": "GET /health",
+              "type": "probabilistic",
+              "param": 0.01
+            },
+            {
+              "operation": "POST /users",
+              "type": "probabilistic",
+              "param": 1.0
+            }
+          ]
+        },
+        {
+          "service": "product-service",
+          "type": "probabilistic",
+          "param": 0.1,
+          "max_traces_per_second": 100,
+          "operation_strategies": [
+            {
+              "operation": "GET /health",
+              "type": "probabilistic",
+              "param": 0.01
+            },
+            {
+              "operation": "GET /products",
+              "type": "probabilistic",
+              "param": 0.5
+            }
+          ]
+        },
+        {
+          "service": "order-service",
+          "type": "probabilistic",
+          "param": 0.2,
+          "max_traces_per_second": 200,
+          "operation_strategies": [
+            {
+              "operation": "GET /health",
+              "type": "probabilistic",
+              "param": 0.01
+            },
+            {
+              "operation": "POST /orders",
+              "type": "probabilistic",
+              "param": 1.0
+            }
+          ]
+        },
+        {
+          "service": "payment-service",
+          "type": "probabilistic",
+          "param": 1.0,
+          "max_traces_per_second": 500
+        },
+        {
+          "service": "notification-service",
+          "type": "probabilistic",
+          "param": 0.05,
+          "max_traces_per_second": 50
+        }
+      ],
+      "default_strategy": {
+        "type": "probabilistic",
+        "param": 0.1,
+        "max_traces_per_second": 100
+      },
+      "per_operation_strategies": [
+        {
+          "operation": "GET /health",
+          "type": "probabilistic",
+          "param": 0.001
+        },
+        {
+          "operation": "GET /ready",
+          "type": "probabilistic",
+          "param": 0.001
+        }
+      ]
+    }
+---
+# Go application tracing instrumentation example
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: go-tracing-example
+  namespace: microservices
+data:
+  tracing.go: |
+    package main
+    
+    import (
+        "context"
+        "io"
+        "log"
+        "os"
+        
+        "github.com/opentracing/opentracing-go"
+        "github.com/uber/jaeger-client-go"
+        jaegercfg "github.com/uber/jaeger-client-go/config"
+        jaegerlog "github.com/uber/jaeger-client-go/log"
+        "github.com/uber/jaeger-lib/metrics"
+    )
+    
+    func InitJaeger(service string) (opentracing.Tracer, io.Closer, error) {
+        cfg := jaegercfg.Configuration{
+            ServiceName: service,
+            Sampler: &jaegercfg.SamplerConfig{
+                Type:  jaeger.SamplerTypeConst,
+                Param: 1,
+            },
+            Reporter: &jaegercfg.ReporterConfig{
+                LogSpans:            false,
+                BufferFlushInterval: jaeger.DefaultBufferFlushInterval,
+                LocalAgentHostPort:  os.Getenv("JAEGER_AGENT_HOST") + ":6831",
+            },
+        }
+        
+        jLogger := jaegerlog.StdLogger
+        jMetricsFactory := metrics.NullFactory
+        
+        tracer, closer, err := cfg.NewTracer(
+            jaegercfg.Logger(jLogger),
+            jaegercfg.Metrics(jMetricsFactory),
+        )
+        if err != nil {
+            return nil, nil, err
+        }
+        
+        opentracing.SetGlobalTracer(tracer)
+        return tracer, closer, nil
+    }
+    
+    func TraceHTTPHandler(handler http.HandlerFunc, operationName string) http.HandlerFunc {
+        return func(w http.ResponseWriter, r *http.Request) {
+            spanCtx, _ := opentracing.GlobalTracer().Extract(
+                opentracing.HTTPHeaders,
+                opentracing.HTTPHeadersCarrier(r.Header),
+            )
+            
+            span := opentracing.GlobalTracer().StartSpan(
+                operationName,
+                opentracing.ChildOf(spanCtx),
+            )
+            defer span.Finish()
+            
+            ctx := opentracing.ContextWithSpan(r.Context(), span)
+            r = r.WithContext(ctx)
+            
+            span.SetTag("http.method", r.Method)
+            span.SetTag("http.url", r.URL.String())
+            span.SetTag("component", "http")
+            
+            handler(w, r)
+            
+            span.SetTag("http.status_code", w.Header().Get("Status"))
+        }
+    }
+---
+# Jaeger UI configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jaeger-ui-config
+  namespace: monitoring
+data:
+  ui.json: |
+    {
+      "monitor": {
+        "menuEnabled": true
+      },
+      "dependencies": {
+        "menuEnabled": true
+      },
+      "archiveEnabled": true,
+      "tracking": {
+        "gaID": "UA-000000-2",
+        "trackErrors": true
+      },
+      "menu": [
+        {
+          "label": "About Jaeger",
+          "items": [
+            {
+              "label": "Documentation",
+              "url": "https://www.jaegertracing.io/docs/latest"
+            }
+          ]
+        }
+      ]
+    }

@@ -1,0 +1,297 @@
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: microservices
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: platform-tools
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: deny-all
+  namespace: microservices
+spec:
+  {}
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-ingress-gateway
+  namespace: microservices
+spec:
+  rules:
+  - from:
+    - source:
+        principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-prometheus-scraping
+  namespace: microservices
+spec:
+  rules:
+  - from:
+    - source:
+        namespaces: ["monitoring"]
+    to:
+    - operation:
+        methods: ["GET"]
+        paths: ["/metrics"]
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-jaeger-tracing
+  namespace: microservices
+spec:
+  rules:
+  - from:
+    - source:
+        namespaces: ["istio-system", "monitoring"]
+    to:
+    - operation:
+        methods: ["POST"]
+        paths: ["/api/traces"]
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: microservice-communication
+  namespace: microservices
+spec:
+  rules:
+  # Allow user-service to be called by order-service
+  - from:
+    - source:
+        principals: ["cluster.local/ns/microservices/sa/order-service"]
+    to:
+    - operation:
+        methods: ["GET", "POST"]
+        paths: ["/api/v1/users/*"]
+    when:
+    - key: destination.labels[app]
+      values: ["user-service"]
+  
+  # Allow product-service to be called by order-service
+  - from:
+    - source:
+        principals: ["cluster.local/ns/microservices/sa/order-service"]
+    to:
+    - operation:
+        methods: ["GET", "POST", "PUT"]
+        paths: ["/api/v1/products/*", "/api/v1/inventory/*"]
+    when:
+    - key: destination.labels[app]
+      values: ["product-service"]
+  
+  # Allow payment-service to be called by order-service
+  - from:
+    - source:
+        principals: ["cluster.local/ns/microservices/sa/order-service"]
+    to:
+    - operation:
+        methods: ["POST"]
+        paths: ["/api/v1/payments/*"]
+    when:
+    - key: destination.labels[app]
+      values: ["payment-service"]
+  
+  # Allow notification-service to be called by order-service and payment-service
+  - from:
+    - source:
+        principals: 
+        - "cluster.local/ns/microservices/sa/order-service"
+        - "cluster.local/ns/microservices/sa/payment-service"
+    to:
+    - operation:
+        methods: ["POST"]
+        paths: ["/api/v1/notifications/*"]
+    when:
+    - key: destination.labels[app]
+      values: ["notification-service"]
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: platform-tools-access
+  namespace: platform-tools
+spec:
+  rules:
+  # Allow microservices to access platform tools
+  - from:
+    - source:
+        namespaces: ["microservices"]
+    to:
+    - operation:
+        methods: ["GET", "POST", "PUT"]
+  
+  # Allow monitoring access
+  - from:
+    - source:
+        namespaces: ["monitoring", "istio-system"]
+    to:
+    - operation:
+        methods: ["GET"]
+        paths: ["/metrics", "/health", "/ready"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: microservices-netpol
+  namespace: microservices
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow ingress from istio-system (ingress gateway)
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: istio-system
+  # Allow ingress from monitoring namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8081
+    - protocol: TCP
+      port: 8082
+    - protocol: TCP
+      port: 8083
+    - protocol: TCP
+      port: 8084
+  # Allow inter-microservice communication
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: microservices
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8081
+    - protocol: TCP
+      port: 8082
+    - protocol: TCP
+      port: 8083
+    - protocol: TCP
+      port: 8084
+  egress:
+  # Allow egress to platform tools
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: platform-tools
+    ports:
+    - protocol: TCP
+      port: 8090
+    - protocol: TCP
+      port: 8091
+    - protocol: TCP
+      port: 8092
+  # Allow egress to databases
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: databases
+    ports:
+    - protocol: TCP
+      port: 5432
+    - protocol: TCP
+      port: 6379
+    - protocol: TCP
+      port: 5672
+  # Allow egress to istio-system for tracing
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: istio-system
+    ports:
+    - protocol: TCP
+      port: 14268
+  # Allow egress to monitoring
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    ports:
+    - protocol: TCP
+      port: 14268
+  # Allow DNS
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+  # Allow HTTPS egress for external APIs
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-tools-netpol
+  namespace: platform-tools
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow ingress from microservices
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: microservices
+  # Allow ingress from monitoring
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    ports:
+    - protocol: TCP
+      port: 8090
+    - protocol: TCP
+      port: 8091
+    - protocol: TCP
+      port: 8092
+  # Allow ingress from istio-system
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: istio-system
+  egress:
+  # Allow egress to microservices for service discovery
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: microservices
+  # Allow egress to Kubernetes API
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+  # Allow DNS
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53

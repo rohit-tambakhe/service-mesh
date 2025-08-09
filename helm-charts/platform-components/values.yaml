@@ -1,0 +1,337 @@
+# Default values for platform-components
+# This is a YAML-formatted file.
+
+# Global configuration
+global:
+  imageRegistry: ""
+  imagePullSecrets: []
+  storageClass: ""
+  namespace: platform-tools
+
+# Service Discovery configuration
+serviceDiscovery:
+  enabled: true
+  name: service-discovery
+  replicaCount: 3
+  image:
+    repository: service-discovery
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  
+  service:
+    type: ClusterIP
+    port: 8090
+    
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+      
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    
+  config:
+    healthCheckInterval: 30s
+    serviceSyncInterval: 60s
+    metricsEnabled: true
+    consulEnabled: false
+    consulAddress: ""
+    crossClusterEnabled: false
+    failoverEnabled: true
+    loadBalancerIntegration: true
+
+# Circuit Breaker configuration
+circuitBreaker:
+  enabled: true
+  name: circuit-breaker
+  replicaCount: 3
+  image:
+    repository: circuit-breaker
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  
+  service:
+    type: ClusterIP
+    port: 8091
+    
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+      
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    
+  config:
+    metricsEnabled: true
+    defaultFailureThreshold: 5
+    defaultTimeoutSeconds: 30
+    defaultRecoveryTimeout: 60s
+    cleanupInterval: 300s
+    statsRetentionPeriod: 3600s
+
+# Load Balancer configuration
+loadBalancer:
+  enabled: true
+  name: load-balancer
+  replicaCount: 3
+  image:
+    repository: load-balancer
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  
+  service:
+    type: ClusterIP
+    port: 8092
+    
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+      
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 15
+    targetCPUUtilizationPercentage: 70
+    
+  config:
+    serviceDiscoveryURL: "http://service-discovery.platform-tools.svc.cluster.local:8090"
+    circuitBreakerURL: "http://circuit-breaker.platform-tools.svc.cluster.local:8091"
+    healthCheckInterval: 30s
+    metricsEnabled: true
+    defaultStrategy: "round-robin"
+    maxRetries: 3
+    retryDelay: 100ms
+    connectionTimeout: 5s
+    responseHeaderTimeout: 10s
+    idleConnTimeout: 90s
+    maxIdleConns: 100
+    maxIdleConnsPerHost: 10
+
+# Health Checker configuration (if separate deployment needed)
+healthChecker:
+  enabled: false
+  name: health-checker
+  replicaCount: 2
+  image:
+    repository: health-checker
+    tag: "latest"
+    pullPolicy: IfNotPresent
+  
+  service:
+    type: ClusterIP
+    port: 8095
+    
+  resources:
+    limits:
+      cpu: 200m
+      memory: 256Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+# Common configuration
+common:
+  # Service Account
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+    
+  # Security Context
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    fsGroup: 1001
+    
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+      - ALL
+  
+  # Node selection
+  nodeSelector: {}
+  tolerations: []
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+            - key: app.kubernetes.io/component
+              operator: In
+              values:
+              - platform-tool
+          topologyKey: kubernetes.io/hostname
+
+  # Health checks
+  healthChecks:
+    livenessProbe:
+      enabled: true
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      timeoutSeconds: 5
+      successThreshold: 1
+      failureThreshold: 3
+    
+    readinessProbe:
+      enabled: true
+      httpGet:
+        path: /ready
+        port: http
+      initialDelaySeconds: 5
+      periodSeconds: 5
+      timeoutSeconds: 3
+      successThreshold: 1
+      failureThreshold: 3
+
+  # Pod Disruption Budget
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+# Istio configuration
+istio:
+  enabled: true
+  
+  # Virtual Service
+  virtualService:
+    enabled: true
+    gateways:
+      - microservices-gateway
+    hosts:
+      - "*"
+  
+  # Destination Rule
+  destinationRule:
+    enabled: true
+    trafficPolicy:
+      connectionPool:
+        tcp:
+          maxConnections: 100
+        http:
+          http1MaxPendingRequests: 50
+          http2MaxRequests: 100
+          maxRequestsPerConnection: 10
+          maxRetries: 3
+          consecutiveGatewayErrors: 5
+          interval: 30s
+          baseEjectionTime: 30s
+          maxEjectionPercent: 50
+      loadBalancer:
+        simple: ROUND_ROBIN
+  
+  # Peer Authentication
+  peerAuthentication:
+    enabled: true
+    mtls:
+      mode: STRICT
+  
+  # Authorization Policy
+  authorizationPolicy:
+    enabled: true
+    rules:
+      - from:
+        - source:
+            namespaces: ["microservices", "platform-tools", "istio-system"]
+        to:
+        - operation:
+            methods: ["GET", "POST", "PUT", "DELETE"]
+
+# Network Policy
+networkPolicy:
+  enabled: true
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            name: microservices
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            name: platform-tools
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            name: istio-system
+  egress:
+    - to:
+      - namespaceSelector:
+          matchLabels:
+            name: microservices
+    - to:
+      - namespaceSelector:
+          matchLabels:
+            name: platform-tools
+    - to: []
+      ports:
+      - protocol: UDP
+        port: 53
+    - to: []
+      ports:
+      - protocol: TCP
+        port: 443
+
+# Monitoring
+monitoring:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    path: /metrics
+    labels:
+      component: platform-tool
+  
+  prometheusRule:
+    enabled: true
+    rules: []
+
+# Additional labels and annotations
+labels:
+  component: platform-tool
+  tier: platform
+
+annotations: {}
+
+# Pod annotations for monitoring
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/path: "/metrics"
+
+# Environment variables
+env: []
+
+# ConfigMap data
+configMap:
+  enabled: true
+  data: {}
+
+# Secret data
+secret:
+  enabled: false
+  data: {}

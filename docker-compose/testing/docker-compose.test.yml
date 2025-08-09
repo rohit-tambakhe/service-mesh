@@ -1,0 +1,377 @@
+version: '3.8'
+
+services:
+  # Test Database (separate from dev)
+  test-postgres:
+    image: postgres:15-alpine
+    container_name: test-postgres
+    environment:
+      POSTGRES_DB: testdb
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpass
+      POSTGRES_MULTIPLE_DATABASES: userdb_test,productdb_test,orderdb_test,paymentdb_test,notificationdb_test
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql
+      - test-postgres-data:/var/lib/postgresql/data
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testuser -d testdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Test Redis
+  test-redis:
+    image: redis:7-alpine
+    container_name: test-redis
+    ports:
+      - "6380:6379"
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Test Message Queue
+  test-rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: test-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: testuser
+      RABBITMQ_DEFAULT_PASS: testpass
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Test Services
+  test-user-service:
+    build:
+      context: ../../applications/user-service
+      dockerfile: Dockerfile
+    container_name: test-user-service
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://testuser:testpass@test-postgres:5432/userdb_test?sslmode=disable
+      - JWT_SECRET=test-jwt-secret-key
+      - ENVIRONMENT=test
+      - REDIS_URL=redis://test-redis:6379
+    ports:
+      - "8180:8080"
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+      test-redis:
+        condition: service_healthy
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  test-product-service:
+    build:
+      context: ../../applications/product-service
+      dockerfile: Dockerfile
+    container_name: test-product-service
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://testuser:testpass@test-postgres:5432/productdb_test?sslmode=disable
+      - ENVIRONMENT=test
+      - REDIS_URL=redis://test-redis:6379
+    ports:
+      - "8181:8080"
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+      test-redis:
+        condition: service_healthy
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  test-order-service:
+    build:
+      context: ../../applications/order-service
+      dockerfile: Dockerfile
+    container_name: test-order-service
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://testuser:testpass@test-postgres:5432/orderdb_test?sslmode=disable
+      - ENVIRONMENT=test
+      - USER_SERVICE_URL=http://test-user-service:8080
+      - PRODUCT_SERVICE_URL=http://test-product-service:8080
+      - PAYMENT_SERVICE_URL=http://test-payment-service:8080
+      - RABBITMQ_URL=amqp://testuser:testpass@test-rabbitmq:5672/
+    ports:
+      - "8182:8080"
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+      test-rabbitmq:
+        condition: service_healthy
+      test-user-service:
+        condition: service_healthy
+      test-product-service:
+        condition: service_healthy
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  test-payment-service:
+    build:
+      context: ../../applications/payment-service
+      dockerfile: Dockerfile
+    container_name: test-payment-service
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://testuser:testpass@test-postgres:5432/paymentdb_test?sslmode=disable
+      - ENVIRONMENT=test
+      - ENCRYPTION_KEY=test-encryption-key-32-characters
+      - PCI_COMPLIANT=false
+    ports:
+      - "8183:8080"
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  test-notification-service:
+    build:
+      context: ../../applications/notification-service
+      dockerfile: Dockerfile
+    container_name: test-notification-service
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://testuser:testpass@test-postgres:5432/notificationdb_test?sslmode=disable
+      - ENVIRONMENT=test
+      - SMTP_HOST=mailhog
+      - SMTP_PORT=1025
+      - SMTP_USERNAME=""
+      - SMTP_PASSWORD=""
+      - RABBITMQ_URL=amqp://testuser:testpass@test-rabbitmq:5672/
+    ports:
+      - "8184:8080"
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+      test-rabbitmq:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Platform Tools for Testing
+  test-service-discovery:
+    build:
+      context: ../../platform-tools/service-discovery
+      dockerfile: Dockerfile
+    container_name: test-service-discovery
+    environment:
+      - PORT=8080
+      - HEALTH_CHECK_INTERVAL=30s
+      - SERVICE_SYNC_INTERVAL=60s
+      - METRICS_ENABLED=true
+    ports:
+      - "8190:8080"
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  test-circuit-breaker:
+    build:
+      context: ../../platform-tools/circuit-breaker
+      dockerfile: Dockerfile
+    container_name: test-circuit-breaker
+    environment:
+      - PORT=8080
+      - METRICS_ENABLED=true
+      - DEFAULT_FAILURE_THRESHOLD=5
+      - DEFAULT_TIMEOUT_SECONDS=30
+    ports:
+      - "8191:8080"
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  test-load-balancer:
+    build:
+      context: ../../platform-tools/load-balancer
+      dockerfile: Dockerfile
+    container_name: test-load-balancer
+    environment:
+      - PORT=8080
+      - SERVICE_DISCOVERY_URL=http://test-service-discovery:8080
+      - CIRCUIT_BREAKER_URL=http://test-circuit-breaker:8080
+      - DEFAULT_STRATEGY=round-robin
+    ports:
+      - "8192:8080"
+    depends_on:
+      test-service-discovery:
+        condition: service_healthy
+      test-circuit-breaker:
+        condition: service_healthy
+    networks:
+      - test-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Testing Tools
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: test-mailhog
+    ports:
+      - "1026:1025"  # SMTP
+      - "8026:8025"  # Web UI
+    networks:
+      - test-network
+
+  # Test Runner Container
+  test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.test-runner
+    container_name: test-runner
+    environment:
+      - BASE_URL=http://test-user-service:8080
+      - USER_SERVICE_URL=http://test-user-service:8080
+      - PRODUCT_SERVICE_URL=http://test-product-service:8080
+      - ORDER_SERVICE_URL=http://test-order-service:8080
+      - PAYMENT_SERVICE_URL=http://test-payment-service:8080
+      - NOTIFICATION_SERVICE_URL=http://test-notification-service:8080
+      - SERVICE_DISCOVERY_URL=http://test-service-discovery:8080
+      - CIRCUIT_BREAKER_URL=http://test-circuit-breaker:8080
+      - LOAD_BALANCER_URL=http://test-load-balancer:8080
+      - TEST_DATABASE_URL=postgres://testuser:testpass@test-postgres:5432/testdb?sslmode=disable
+    volumes:
+      - ../../tests:/app/tests
+      - ./test-results:/app/results
+      - ./test-data:/app/data
+    depends_on:
+      test-user-service:
+        condition: service_healthy
+      test-product-service:
+        condition: service_healthy
+      test-order-service:
+        condition: service_healthy
+      test-payment-service:
+        condition: service_healthy
+      test-notification-service:
+        condition: service_healthy
+      test-service-discovery:
+        condition: service_healthy
+      test-circuit-breaker:
+        condition: service_healthy
+      test-load-balancer:
+        condition: service_healthy
+    networks:
+      - test-network
+    command: ["./run-tests.sh"]
+
+  # Performance Testing
+  k6-performance:
+    image: grafana/k6:latest
+    container_name: k6-performance
+    volumes:
+      - ../../tests/performance:/scripts
+      - ./test-results:/results
+    environment:
+      - K6_OUT=json=/results/performance-results.json
+    depends_on:
+      test-user-service:
+        condition: service_healthy
+      test-product-service:
+        condition: service_healthy
+      test-order-service:
+        condition: service_healthy
+    networks:
+      - test-network
+    command: ["run", "/scripts/load-test.js", "--env", "BASE_URL=http://test-user-service:8080"]
+
+  # Test Database Management
+  test-db-migrate:
+    image: migrate/migrate:latest
+    container_name: test-db-migrate
+    volumes:
+      - ./migrations:/migrations
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+    networks:
+      - test-network
+    command: [
+      "-path", "/migrations",
+      "-database", "postgres://testuser:testpass@test-postgres:5432/testdb?sslmode=disable",
+      "up"
+    ]
+
+  # Monitoring for Tests
+  test-prometheus:
+    image: prom/prometheus:latest
+    container_name: test-prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./prometheus-test.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - test-network
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+
+volumes:
+  test-postgres-data:
+    driver: local
+
+networks:
+  test-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16

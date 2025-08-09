@@ -1,0 +1,149 @@
+_format_version: "3.0"
+
+services:
+  # User Service
+  - name: user-service
+    url: http://user-service:8080
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 100
+          hour: 1000
+      - name: prometheus
+        config:
+          per_consumer: true
+
+  # Product Service
+  - name: product-service
+    url: http://product-service:8081
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 200
+          hour: 2000
+      - name: prometheus
+        config:
+          per_consumer: true
+
+  # Order Service
+  - name: order-service
+    url: http://order-service:8082
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 50
+          hour: 500
+      - name: prometheus
+        config:
+          per_consumer: true
+
+  # Payment Service
+  - name: payment-service
+    url: http://payment-service:8083
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 30
+          hour: 300
+      - name: prometheus
+        config:
+          per_consumer: true
+
+  # Notification Service
+  - name: notification-service
+    url: http://notification-service:8084
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 100
+          hour: 1000
+      - name: prometheus
+        config:
+          per_consumer: true
+
+routes:
+  # User Service Routes
+  - name: user-api
+    service: user-service
+    paths:
+      - /api/v1/users
+      - /api/v1/auth
+
+  # Product Service Routes
+  - name: product-api
+    service: product-service
+    paths:
+      - /api/v1/products
+      - /api/v1/inventory
+
+  # Order Service Routes
+  - name: order-api
+    service: order-service
+    paths:
+      - /api/v1/orders
+
+  # Payment Service Routes
+  - name: payment-api
+    service: payment-service
+    paths:
+      - /api/v1/payments
+
+  # Notification Service Routes
+  - name: notification-api
+    service: notification-service
+    paths:
+      - /api/v1/notifications
+
+consumers:
+  - username: frontend-app
+    custom_id: frontend-001
+  - username: mobile-app
+    custom_id: mobile-001
+  - username: admin-dashboard
+    custom_id: admin-001
+
+plugins:
+  # Global rate limiting
+  - name: rate-limiting
+    config:
+      minute: 1000
+      hour: 10000
+      policy: local
+
+  # Global CORS
+  - name: cors
+    config:
+      origins:
+        - "*"
+      methods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - OPTIONS
+      headers:
+        - Accept
+        - Accept-Version
+        - Content-Length
+        - Content-MD5
+        - Content-Type
+        - Date
+        - Authorization
+      exposed_headers:
+        - X-Auth-Token
+      credentials: true
+      max_age: 3600
+
+  # Global request logging
+  - name: file-log
+    config:
+      path: /tmp/file.log
+
+  # Global Prometheus metrics
+  - name: prometheus
+    config:
+      per_consumer: true
+      status_code_metrics: true
+      latency_metrics: true
+      bandwidth_metrics: true
+      upstream_health_metrics: true

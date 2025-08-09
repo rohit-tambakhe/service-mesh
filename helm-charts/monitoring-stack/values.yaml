@@ -1,0 +1,590 @@
+# Default values for monitoring-stack
+# This is a YAML-formatted file.
+
+# Global configuration
+global:
+  imageRegistry: ""
+  imagePullSecrets: []
+  storageClass: ""
+
+# Prometheus configuration
+prometheus:
+  enabled: true
+  
+  # kube-prometheus-stack values
+  kube-prometheus-stack:
+    fullnameOverride: "prometheus-operator"
+    
+    # Prometheus Operator
+    prometheusOperator:
+      enabled: true
+      image:
+        registry: quay.io
+        repository: prometheus-operator/prometheus-operator
+        tag: v0.65.1
+      resources:
+        limits:
+          cpu: 200m
+          memory: 200Mi
+        requests:
+          cpu: 100m
+          memory: 100Mi
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+    
+    # Prometheus Server
+    prometheus:
+      enabled: true
+      prometheusSpec:
+        image:
+          registry: quay.io
+          repository: prometheus/prometheus
+          tag: v2.44.0
+        retention: 15d
+        retentionSize: 50GiB
+        replicas: 2
+        shards: 1
+        resources:
+          limits:
+            cpu: 2000m
+            memory: 8Gi
+          requests:
+            cpu: 500m
+            memory: 2Gi
+        storageSpec:
+          volumeClaimTemplate:
+            spec:
+              storageClassName: gp2
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 50Gi
+        serviceMonitorSelectorNilUsesHelmValues: false
+        serviceMonitorSelector: {}
+        serviceMonitorNamespaceSelector: {}
+        ruleSelectorNilUsesHelmValues: false
+        ruleSelector: {}
+        ruleNamespaceSelector: {}
+        additionalScrapeConfigs:
+          - job_name: 'microservices'
+            kubernetes_sd_configs:
+            - role: endpoints
+              namespaces:
+                names: ['microservices']
+            relabel_configs:
+            - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+              action: keep
+              regex: true
+            - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
+              action: replace
+              target_label: __metrics_path__
+              regex: (.+)
+            - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
+              action: replace
+              regex: ([^:]+)(?::\d+)?;(\d+)
+              replacement: $1:$2
+              target_label: __address__
+          - job_name: 'platform-tools'
+            kubernetes_sd_configs:
+            - role: endpoints
+              namespaces:
+                names: ['platform-tools']
+            relabel_configs:
+            - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+              action: keep
+              regex: true
+        externalLabels:
+          cluster: microservices-platform
+          environment: production
+      
+      service:
+        type: ClusterIP
+        port: 9090
+        targetPort: 9090
+      
+      ingress:
+        enabled: false
+        ingressClassName: istio
+        hosts:
+          - prometheus.microservices.local
+        tls:
+          - secretName: prometheus-tls
+            hosts:
+              - prometheus.microservices.local
+    
+    # Alertmanager
+    alertmanager:
+      enabled: true
+      alertmanagerSpec:
+        image:
+          registry: quay.io
+          repository: prometheus/alertmanager
+          tag: v0.25.0
+        replicas: 2
+        resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        storage:
+          volumeClaimTemplate:
+            spec:
+              storageClassName: gp2
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 2Gi
+        config:
+          global:
+            smtp_smarthost: 'smtp.example.com:587'
+            smtp_from: 'alerts@microservices.local'
+            smtp_auth_username: 'alerts@microservices.local'
+            smtp_auth_password: 'smtp-password'
+          route:
+            group_by: ['alertname', 'cluster', 'service']
+            group_wait: 10s
+            group_interval: 10s
+            repeat_interval: 1h
+            receiver: 'web.hook'
+            routes:
+            - match:
+                severity: critical
+              receiver: 'critical-alerts'
+            - match:
+                severity: warning
+              receiver: 'warning-alerts'
+          receivers:
+          - name: 'web.hook'
+            webhook_configs:
+            - url: 'http://notification-service.microservices.svc.cluster.local:8084/api/v1/notifications'
+              send_resolved: true
+          - name: 'critical-alerts'
+            email_configs:
+            - to: 'oncall@microservices.local'
+              subject: 'CRITICAL: {{ .GroupLabels.alertname }}'
+              body: |
+                {{ range .Alerts }}
+                Alert: {{ .Annotations.summary }}
+                Description: {{ .Annotations.description }}
+                {{ end }}
+            slack_configs:
+            - api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+              channel: '#alerts-critical'
+              title: 'CRITICAL Alert'
+              text: '{{ range .Alerts }}{{ .Annotations.summary }}{{ end }}'
+          - name: 'warning-alerts'
+            email_configs:
+            - to: 'team@microservices.local'
+              subject: 'WARNING: {{ .GroupLabels.alertname }}'
+              body: |
+                {{ range .Alerts }}
+                Alert: {{ .Annotations.summary }}
+                Description: {{ .Annotations.description }}
+                {{ end }}
+      
+      service:
+        type: ClusterIP
+        port: 9093
+        targetPort: 9093
+    
+    # Grafana
+    grafana:
+      enabled: true
+      image:
+        registry: docker.io
+        repository: grafana/grafana
+        tag: 9.5.2
+      replicas: 2
+      resources:
+        limits:
+          cpu: 500m
+          memory: 512Mi
+        requests:
+          cpu: 100m
+          memory: 128Mi
+      persistence:
+        enabled: true
+        storageClassName: gp2
+        size: 10Gi
+        accessModes:
+          - ReadWriteOnce
+      adminPassword: admin123
+      service:
+        type: ClusterIP
+        port: 3000
+        targetPort: 3000
+      ingress:
+        enabled: false
+        ingressClassName: istio
+        hosts:
+          - grafana.microservices.local
+        tls:
+          - secretName: grafana-tls
+            hosts:
+              - grafana.microservices.local
+      sidecar:
+        dashboards:
+          enabled: true
+          label: grafana_dashboard
+          labelValue: "1"
+          searchNamespace: ALL
+        datasources:
+          enabled: true
+          label: grafana_datasource
+          labelValue: "1"
+          searchNamespace: ALL
+      additionalDataSources:
+        - name: Jaeger
+          type: jaeger
+          access: proxy
+          url: http://jaeger-query.monitoring.svc.cluster.local:16686
+          isDefault: false
+          editable: true
+        - name: Loki
+          type: loki
+          access: proxy
+          url: http://loki.monitoring.svc.cluster.local:3100
+          isDefault: false
+          editable: true
+      dashboardProviders:
+        dashboardproviders.yaml:
+          apiVersion: 1
+          providers:
+          - name: 'microservices'
+            orgId: 1
+            folder: 'Microservices'
+            type: file
+            disableDeletion: false
+            editable: true
+            options:
+              path: /var/lib/grafana/dashboards/microservices
+          - name: 'platform'
+            orgId: 1
+            folder: 'Platform'
+            type: file
+            disableDeletion: false
+            editable: true
+            options:
+              path: /var/lib/grafana/dashboards/platform
+          - name: 'infrastructure'
+            orgId: 1
+            folder: 'Infrastructure'
+            type: file
+            disableDeletion: false
+            editable: true
+            options:
+              path: /var/lib/grafana/dashboards/infrastructure
+      dashboards:
+        microservices:
+          microservices-overview:
+            gnetId: 315
+            revision: 3
+            datasource: Prometheus
+        platform:
+          istio-mesh:
+            gnetId: 7639
+            revision: 22
+            datasource: Prometheus
+          kong-dashboard:
+            gnetId: 7424
+            revision: 5
+            datasource: Prometheus
+        infrastructure:
+          kubernetes-cluster:
+            gnetId: 7249
+            revision: 1
+            datasource: Prometheus
+          node-exporter:
+            gnetId: 1860
+            revision: 27
+            datasource: Prometheus
+    
+    # Node Exporter
+    nodeExporter:
+      enabled: true
+      
+    # Kube State Metrics
+    kubeStateMetrics:
+      enabled: true
+      
+    # Default Rules
+    defaultRules:
+      create: true
+      rules:
+        alertmanager: true
+        etcd: true
+        configReloaders: true
+        general: true
+        k8s: true
+        kubeApiserver: true
+        kubeApiserverAvailability: true
+        kubeApiserverSlos: true
+        kubelet: true
+        kubeProxy: true
+        kubePrometheusGeneral: true
+        kubePrometheusNodeRecording: true
+        kubernetesApps: true
+        kubernetesResources: true
+        kubernetesStorage: true
+        kubernetesSystem: true
+        network: true
+        node: true
+        nodeExporterAlerting: true
+        nodeExporterRecording: true
+        prometheus: true
+        prometheusOperator: true
+
+# Jaeger configuration
+jaeger:
+  enabled: true
+  
+  # Jaeger values
+  provisionDataStore:
+    cassandra: false
+    elasticsearch: true
+    kafka: false
+  
+  storage:
+    type: elasticsearch
+    elasticsearch:
+      host: elasticsearch.monitoring.svc.cluster.local
+      port: 9200
+      user: elastic
+      password: changeme
+      nodesWanOnly: false
+  
+  agent:
+    enabled: true
+    image: jaegertracing/jaeger-agent:1.45.0
+    resources:
+      limits:
+        cpu: 100m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  
+  collector:
+    enabled: true
+    image: jaegertracing/jaeger-collector:1.45.0
+    replicaCount: 2
+    resources:
+      limits:
+        cpu: 500m
+        memory: 1Gi
+      requests:
+        cpu: 100m
+        memory: 256Mi
+    service:
+      type: ClusterIP
+      grpc:
+        port: 14250
+      http:
+        port: 14268
+      zipkin:
+        port: 9411
+  
+  query:
+    enabled: true
+    image: jaegertracing/jaeger-query:1.45.0
+    replicaCount: 2
+    resources:
+      limits:
+        cpu: 200m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 128Mi
+    service:
+      type: ClusterIP
+      port: 16686
+      targetPort: 16686
+    ingress:
+      enabled: false
+      ingressClassName: istio
+      hosts:
+        - jaeger.microservices.local
+      tls:
+        - secretName: jaeger-tls
+          hosts:
+            - jaeger.microservices.local
+
+# Loki configuration (for logs)
+loki:
+  enabled: true
+  
+  loki-stack:
+    loki:
+      enabled: true
+      image:
+        repository: grafana/loki
+        tag: 2.8.2
+      persistence:
+        enabled: true
+        storageClassName: gp2
+        size: 10Gi
+      resources:
+        limits:
+          cpu: 200m
+          memory: 256Mi
+        requests:
+          cpu: 100m
+          memory: 128Mi
+      config:
+        auth_enabled: false
+        server:
+          http_listen_port: 3100
+        ingester:
+          lifecycler:
+            address: 127.0.0.1
+            ring:
+              kvstore:
+                store: inmemory
+              replication_factor: 1
+            final_sleep: 0s
+          chunk_idle_period: 1h
+          max_chunk_age: 1h
+          chunk_target_size: 1048576
+          chunk_retain_period: 30s
+          max_transfer_retries: 0
+        schema_config:
+          configs:
+          - from: 2020-10-24
+            store: boltdb-shipper
+            object_store: filesystem
+            schema: v11
+            index:
+              prefix: index_
+              period: 24h
+        storage_config:
+          boltdb_shipper:
+            active_index_directory: /loki/boltdb-shipper-active
+            cache_location: /loki/boltdb-shipper-cache
+            cache_ttl: 24h
+            shared_store: filesystem
+          filesystem:
+            directory: /loki/chunks
+        limits_config:
+          enforce_metric_name: false
+          reject_old_samples: true
+          reject_old_samples_max_age: 168h
+        chunk_store_config:
+          max_look_back_period: 0s
+        table_manager:
+          retention_deletes_enabled: false
+          retention_period: 0s
+        compactor:
+          working_directory: /loki/boltdb-shipper-compactor
+          shared_store: filesystem
+    
+    promtail:
+      enabled: true
+      image:
+        repository: grafana/promtail
+        tag: 2.8.2
+      resources:
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        requests:
+          cpu: 100m
+          memory: 64Mi
+
+# Elasticsearch (for Jaeger)
+elasticsearch:
+  enabled: true
+  image: docker.elastic.co/elasticsearch/elasticsearch:7.17.10
+  replicas: 3
+  minimumMasterNodes: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 2Gi
+    limits:
+      cpu: 1000m
+      memory: 2Gi
+  persistence:
+    enabled: true
+    storageClass: gp2
+    size: 30Gi
+  esConfig:
+    elasticsearch.yml: |
+      cluster.name: "jaeger"
+      network.host: 0.0.0.0
+      discovery.seed_hosts: "elasticsearch-master-headless"
+      cluster.initial_master_nodes: "elasticsearch-master-0,elasticsearch-master-1,elasticsearch-master-2"
+
+# ServiceMonitor for custom metrics
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  labels:
+    release: prometheus-operator
+
+# PrometheusRule for custom alerts
+prometheusRule:
+  enabled: true
+  labels:
+    release: prometheus-operator
+  groups:
+    - name: microservices.rules
+      rules:
+        - alert: ServiceDown
+          expr: up{job=~".*-service"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Service {{ $labels.job }} is down"
+            description: "The microservice {{ $labels.job }} has been down for more than 5 minutes."
+
+# Network Policy
+networkPolicy:
+  enabled: true
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            name: microservices
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            name: platform-tools
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            name: istio-system
+  egress:
+    - to: []
+      ports:
+      - protocol: UDP
+        port: 53
+    - to: []
+      ports:
+      - protocol: TCP
+        port: 443
+
+# Additional labels and annotations
+labels: {}
+annotations: {}
+
+# Pod annotations
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/path: "/metrics"
+
+# Node selector
+nodeSelector: {}
+
+# Tolerations
+tolerations: []
+
+# Affinity
+affinity: {}

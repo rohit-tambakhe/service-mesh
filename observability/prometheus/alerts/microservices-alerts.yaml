@@ -1,0 +1,283 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: microservices-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus-operator
+    release: prometheus
+spec:
+  groups:
+  - name: microservices.general
+    interval: 30s
+    rules:
+    # High Error Rate Alert
+    - alert: HighErrorRate
+      expr: |
+        (
+          sum(rate(http_requests_total{status=~"5.."}[5m])) by (service)
+          /
+          sum(rate(http_requests_total[5m])) by (service)
+        ) > 0.05
+      for: 2m
+      labels:
+        severity: warning
+        category: application
+      annotations:
+        summary: "High error rate detected for {{ $labels.service }}"
+        description: "Service {{ $labels.service }} has an error rate of {{ $value | humanizePercentage }} which is above the 5% threshold."
+        runbook_url: "https://docs.microservices.local/runbooks/high-error-rate"
+
+    # High Latency Alert
+    - alert: HighLatency
+      expr: |
+        histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)) > 0.1
+      for: 5m
+      labels:
+        severity: warning
+        category: performance
+      annotations:
+        summary: "High latency detected for {{ $labels.service }}"
+        description: "Service {{ $labels.service }} has a 95th percentile latency of {{ $value }}s which is above the 100ms threshold."
+        runbook_url: "https://docs.microservices.local/runbooks/high-latency"
+
+    # Service Down Alert
+    - alert: ServiceDown
+      expr: up == 0
+      for: 1m
+      labels:
+        severity: critical
+        category: availability
+      annotations:
+        summary: "Service {{ $labels.job }} is down"
+        description: "Service {{ $labels.job }} has been down for more than 1 minute."
+        runbook_url: "https://docs.microservices.local/runbooks/service-down"
+
+    # High Memory Usage Alert
+    - alert: HighMemoryUsage
+      expr: |
+        (
+          container_memory_working_set_bytes{pod=~".*-service-.*"}
+          /
+          container_spec_memory_limit_bytes{pod=~".*-service-.*"}
+        ) > 0.8
+      for: 5m
+      labels:
+        severity: warning
+        category: resource
+      annotations:
+        summary: "High memory usage for {{ $labels.pod }}"
+        description: "Pod {{ $labels.pod }} is using {{ $value | humanizePercentage }} of its memory limit."
+        runbook_url: "https://docs.microservices.local/runbooks/high-memory-usage"
+
+    # High CPU Usage Alert
+    - alert: HighCPUUsage
+      expr: |
+        (
+          rate(container_cpu_usage_seconds_total{pod=~".*-service-.*"}[5m])
+          /
+          container_spec_cpu_quota{pod=~".*-service-.*"} * container_spec_cpu_period{pod=~".*-service-.*"}
+        ) > 0.8
+      for: 5m
+      labels:
+        severity: warning
+        category: resource
+      annotations:
+        summary: "High CPU usage for {{ $labels.pod }}"
+        description: "Pod {{ $labels.pod }} is using {{ $value | humanizePercentage }} of its CPU limit."
+        runbook_url: "https://docs.microservices.local/runbooks/high-cpu-usage"
+
+  - name: microservices.circuit-breaker
+    interval: 30s
+    rules:
+    # Circuit Breaker Open Alert
+    - alert: CircuitBreakerOpen
+      expr: circuit_breaker_state == 1
+      for: 1m
+      labels:
+        severity: warning
+        category: resilience
+      annotations:
+        summary: "Circuit breaker is open for {{ $labels.service }}"
+        description: "Circuit breaker for service {{ $labels.service }} backend {{ $labels.backend }} has been open for more than 1 minute."
+        runbook_url: "https://docs.microservices.local/runbooks/circuit-breaker-open"
+
+    # High Circuit Breaker Failure Rate
+    - alert: HighCircuitBreakerFailureRate
+      expr: |
+        (
+          sum(rate(circuit_breaker_requests_total{status="failed"}[5m])) by (service, backend)
+          /
+          sum(rate(circuit_breaker_requests_total[5m])) by (service, backend)
+        ) > 0.1
+      for: 3m
+      labels:
+        severity: warning
+        category: resilience
+      annotations:
+        summary: "High failure rate for circuit breaker {{ $labels.service }}/{{ $labels.backend }}"
+        description: "Circuit breaker for {{ $labels.service }}/{{ $labels.backend }} has a failure rate of {{ $value | humanizePercentage }}."
+
+  - name: microservices.database
+    interval: 30s
+    rules:
+    # Database Connection Pool Exhaustion
+    - alert: DatabaseConnectionPoolExhaustion
+      expr: |
+        (
+          database_connections_active
+          /
+          database_connections_max
+        ) > 0.9
+      for: 2m
+      labels:
+        severity: critical
+        category: database
+      annotations:
+        summary: "Database connection pool nearly exhausted for {{ $labels.service }}"
+        description: "Service {{ $labels.service }} is using {{ $value | humanizePercentage }} of its database connection pool."
+        runbook_url: "https://docs.microservices.local/runbooks/db-connection-pool"
+
+    # Slow Database Queries
+    - alert: SlowDatabaseQueries
+      expr: |
+        histogram_quantile(0.95, sum(rate(database_query_duration_seconds_bucket[5m])) by (le, service)) > 1
+      for: 5m
+      labels:
+        severity: warning
+        category: database
+      annotations:
+        summary: "Slow database queries detected for {{ $labels.service }}"
+        description: "Service {{ $labels.service }} has 95th percentile database query duration of {{ $value }}s."
+
+  - name: microservices.business
+    interval: 60s
+    rules:
+    # Low Stock Alert
+    - alert: LowStockProducts
+      expr: product_service_low_stock_products > 10
+      for: 5m
+      labels:
+        severity: warning
+        category: business
+      annotations:
+        summary: "High number of low stock products"
+        description: "There are {{ $value }} products with low stock levels."
+        runbook_url: "https://docs.microservices.local/runbooks/low-stock"
+
+    # User Registration Rate Drop
+    - alert: UserRegistrationRateDrop
+      expr: |
+        (
+          rate(user_service_users_created_total[1h])
+          /
+          rate(user_service_users_created_total[1h] offset 24h)
+        ) < 0.5
+      for: 30m
+      labels:
+        severity: warning
+        category: business
+      annotations:
+        summary: "User registration rate has dropped significantly"
+        description: "User registration rate is {{ $value | humanizePercentage }} of the rate 24 hours ago."
+
+  - name: microservices.load-balancer
+    interval: 30s
+    rules:
+    # No Healthy Backends
+    - alert: NoHealthyBackends
+      expr: |
+        sum(load_balancer_backend_health) by (service) == 0
+      for: 1m
+      labels:
+        severity: critical
+        category: load-balancer
+      annotations:
+        summary: "No healthy backends for service {{ $labels.service }}"
+        description: "Load balancer has no healthy backends for service {{ $labels.service }}."
+        runbook_url: "https://docs.microservices.local/runbooks/no-healthy-backends"
+
+    # High Backend Error Rate
+    - alert: HighBackendErrorRate
+      expr: |
+        (
+          sum(rate(load_balancer_errors_total[5m])) by (service, backend)
+          /
+          sum(rate(load_balancer_requests_total[5m])) by (service, backend)
+        ) > 0.1
+      for: 3m
+      labels:
+        severity: warning
+        category: load-balancer
+      annotations:
+        summary: "High error rate for backend {{ $labels.backend }} of service {{ $labels.service }}"
+        description: "Backend {{ $labels.backend }} has an error rate of {{ $value | humanizePercentage }}."
+
+  - name: microservices.kubernetes
+    interval: 30s
+    rules:
+    # Pod Crash Looping
+    - alert: PodCrashLooping
+      expr: |
+        rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 0
+      for: 5m
+      labels:
+        severity: warning
+        category: kubernetes
+      annotations:
+        summary: "Pod {{ $labels.pod }} is crash looping"
+        description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} is restarting frequently."
+        runbook_url: "https://docs.microservices.local/runbooks/pod-crash-looping"
+
+    # Pod Not Ready
+    - alert: PodNotReady
+      expr: |
+        kube_pod_status_ready{condition="false"} == 1
+      for: 5m
+      labels:
+        severity: warning
+        category: kubernetes
+      annotations:
+        summary: "Pod {{ $labels.pod }} is not ready"
+        description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} has been not ready for more than 5 minutes."
+
+    # Deployment Replica Mismatch
+    - alert: DeploymentReplicaMismatch
+      expr: |
+        kube_deployment_spec_replicas != kube_deployment_status_ready_replicas
+      for: 10m
+      labels:
+        severity: warning
+        category: kubernetes
+      annotations:
+        summary: "Deployment {{ $labels.deployment }} has mismatched replicas"
+        description: "Deployment {{ $labels.deployment }} in namespace {{ $labels.namespace }} has {{ $labels.spec_replicas }} desired but {{ $labels.ready_replicas }} ready replicas."
+
+  - name: microservices.istio
+    interval: 30s
+    rules:
+    # High Istio Proxy CPU Usage
+    - alert: HighIstioProxyCPU
+      expr: |
+        (
+          rate(container_cpu_usage_seconds_total{container="istio-proxy"}[5m])
+        ) > 0.8
+      for: 5m
+      labels:
+        severity: warning
+        category: istio
+      annotations:
+        summary: "High Istio proxy CPU usage for {{ $labels.pod }}"
+        description: "Istio proxy in pod {{ $labels.pod }} is using high CPU."
+
+    # Istio Configuration Errors
+    - alert: IstioConfigurationErrors
+      expr: |
+        sum(rate(pilot_k8s_cfg_events_total{type="Warning"}[5m])) > 0
+      for: 2m
+      labels:
+        severity: warning
+        category: istio
+      annotations:
+        summary: "Istio configuration errors detected"
+        description: "Istio is generating configuration warnings at a rate of {{ $value }} per second."

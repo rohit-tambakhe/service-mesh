@@ -1,0 +1,240 @@
+{
+  "version": "1.0.0",
+  "title": "Microservices Pod Failure Resilience Test",
+  "description": "Test system resilience when pods fail unexpectedly",
+  "tags": ["kubernetes", "resilience", "pod-failure"],
+  "configuration": {
+    "kubernetes_context": {
+      "type": "env",
+      "key": "KUBECONFIG"
+    }
+  },
+  "steady-state-hypothesis": {
+    "title": "All services are healthy and responding",
+    "probes": [
+      {
+        "name": "user-service-is-healthy",
+        "type": "probe",
+        "provider": {
+          "type": "http",
+          "url": "http://user-service.microservices.svc.cluster.local:8080/health",
+          "timeout": 5
+        },
+        "tolerance": {
+          "type": "status",
+          "status": 200
+        }
+      },
+      {
+        "name": "product-service-is-healthy",
+        "type": "probe",
+        "provider": {
+          "type": "http",
+          "url": "http://product-service.microservices.svc.cluster.local:8081/health",
+          "timeout": 5
+        },
+        "tolerance": {
+          "type": "status",
+          "status": 200
+        }
+      },
+      {
+        "name": "service-discovery-is-healthy",
+        "type": "probe",
+        "provider": {
+          "type": "http",
+          "url": "http://service-discovery.platform-tools.svc.cluster.local:8090/health",
+          "timeout": 5
+        },
+        "tolerance": {
+          "type": "status",
+          "status": 200
+        }
+      },
+      {
+        "name": "load-balancer-is-healthy",
+        "type": "probe",
+        "provider": {
+          "type": "http",
+          "url": "http://load-balancer.platform-tools.svc.cluster.local:8092/health",
+          "timeout": 5
+        },
+        "tolerance": {
+          "type": "status",
+          "status": 200
+        }
+      },
+      {
+        "name": "circuit-breaker-is-healthy",
+        "type": "probe",
+        "provider": {
+          "type": "http",
+          "url": "http://circuit-breaker.platform-tools.svc.cluster.local:8091/health",
+          "timeout": 5
+        },
+        "tolerance": {
+          "type": "status",
+          "status": 200
+        }
+      },
+      {
+        "name": "user-service-has-healthy-pods",
+        "type": "probe",
+        "provider": {
+          "type": "python",
+          "module": "chaosk8s.pod.probes",
+          "func": "count_pods",
+          "arguments": {
+            "label_selector": "app=user-service",
+            "namespace": "microservices",
+            "phase": "Running"
+          }
+        },
+        "tolerance": {
+          "type": "range",
+          "range": [2, 10]
+        }
+      }
+    ]
+  },
+  "method": [
+    {
+      "type": "action",
+      "name": "kill-user-service-pod",
+      "provider": {
+        "type": "python",
+        "module": "chaosk8s.pod.actions",
+        "func": "terminate_pods",
+        "arguments": {
+          "label_selector": "app=user-service",
+          "namespace": "microservices",
+          "qty": 1,
+          "rand": true
+        }
+      },
+      "pauses": {
+        "after": 10
+      }
+    },
+    {
+      "type": "probe",
+      "name": "verify-user-service-recovery",
+      "provider": {
+        "type": "http",
+        "url": "http://user-service.microservices.svc.cluster.local:8080/health",
+        "timeout": 30
+      },
+      "tolerance": {
+        "type": "status",
+        "status": 200
+      }
+    },
+    {
+      "type": "action",
+      "name": "kill-product-service-pod",
+      "provider": {
+        "type": "python",
+        "module": "chaosk8s.pod.actions",
+        "func": "terminate_pods",
+        "arguments": {
+          "label_selector": "app=product-service",
+          "namespace": "microservices",
+          "qty": 1,
+          "rand": true
+        }
+      },
+      "pauses": {
+        "after": 10
+      }
+    },
+    {
+      "type": "probe",
+      "name": "verify-product-service-recovery",
+      "provider": {
+        "type": "http",
+        "url": "http://product-service.microservices.svc.cluster.local:8081/health",
+        "timeout": 30
+      },
+      "tolerance": {
+        "type": "status",
+        "status": 200
+      }
+    },
+    {
+      "type": "action",
+      "name": "simulate-user-creation-during-chaos",
+      "provider": {
+        "type": "http",
+        "url": "http://user-service.microservices.svc.cluster.local:8080/api/v1/users",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "arguments": {
+          "username": "chaos-test-user",
+          "email": "chaos@test.com",
+          "first_name": "Chaos",
+          "last_name": "Test"
+        }
+      },
+      "tolerance": {
+        "type": "status",
+        "status": 201
+      }
+    },
+    {
+      "type": "action",
+      "name": "simulate-product-creation-during-chaos",
+      "provider": {
+        "type": "http",
+        "url": "http://product-service.microservices.svc.cluster.local:8081/api/v1/products",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "arguments": {
+          "name": "Chaos Test Product",
+          "sku": "CHAOS-001",
+          "price": 99.99,
+          "currency": "USD",
+          "category": "Test",
+          "stock": 100
+        }
+      },
+      "tolerance": {
+        "type": "status",
+        "status": 201
+      }
+    }
+  ],
+  "rollbacks": [
+    {
+      "type": "action",
+      "name": "ensure-all-pods-running",
+      "provider": {
+        "type": "python",
+        "module": "chaosk8s.deployment.actions",
+        "func": "scale_deployment",
+        "arguments": {
+          "name": "user-service",
+          "namespace": "microservices",
+          "replicas": 3
+        }
+      }
+    },
+    {
+      "type": "action",
+      "name": "ensure-product-service-pods-running",
+      "provider": {
+        "type": "python",
+        "module": "chaosk8s.deployment.actions",
+        "func": "scale_deployment",
+        "arguments": {
+          "name": "product-service",
+          "namespace": "microservices",
+          "replicas": 3
+        }
+      }
+    }
+  ]
+}

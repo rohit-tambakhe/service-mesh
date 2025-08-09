@@ -1,0 +1,65 @@
+# Test Runner Docker Image
+FROM golang:1.21-alpine AS builder
+
+# Install required packages
+RUN apk add --no-cache \
+    git \
+    ca-certificates \
+    curl \
+    jq \
+    postgresql-client \
+    bash
+
+# Set working directory
+WORKDIR /app
+
+# Copy go modules files
+COPY go.mod go.sum ./
+
+# Download dependencies
+RUN go mod download
+
+# Copy test source code
+COPY . .
+
+# Build test binaries
+RUN go build -o test-runner ./cmd/test-runner
+
+# Final stage
+FROM alpine:3.18
+
+# Install runtime dependencies
+RUN apk add --no-cache \
+    curl \
+    jq \
+    postgresql-client \
+    bash \
+    ca-certificates
+
+# Create test user
+RUN addgroup -g 1001 -S testgroup && \
+    adduser -u 1001 -S testuser -G testgroup
+
+# Set working directory
+WORKDIR /app
+
+# Copy test runner binary
+COPY --from=builder /app/test-runner .
+
+# Copy test scripts and data
+COPY --from=builder /app/scripts/ ./scripts/
+COPY --from=builder /app/data/ ./data/
+
+# Create results directory
+RUN mkdir -p /app/results && \
+    chown -R testuser:testgroup /app
+
+# Switch to test user
+USER testuser
+
+# Make scripts executable
+RUN chmod +x ./scripts/*.sh
+RUN chmod +x ./test-runner
+
+# Default command
+CMD ["./scripts/run-tests.sh"]

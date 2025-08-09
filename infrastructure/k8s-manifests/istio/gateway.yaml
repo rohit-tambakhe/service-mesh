@@ -1,0 +1,289 @@
+apiVersion: networking.istio.io/v1beta1
+kind: Gateway
+metadata:
+  name: microservices-gateway
+  namespace: istio-system
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+  - port:
+      number: 80
+      name: http
+      protocol: HTTP
+    hosts:
+    - "*"
+    tls:
+      httpsRedirect: true
+  - port:
+      number: 443
+      name: https
+      protocol: HTTPS
+    tls:
+      mode: SIMPLE
+      credentialName: microservices-tls-secret
+    hosts:
+    - "*"
+---
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: microservices-vs
+  namespace: istio-system
+spec:
+  hosts:
+  - "*"
+  gateways:
+  - microservices-gateway
+  http:
+  # User Service Routes
+  - match:
+    - uri:
+        prefix: /api/v1/users
+    - uri:
+        prefix: /api/v1/auth
+    route:
+    - destination:
+        host: user-service.microservices.svc.cluster.local
+        port:
+          number: 8080
+    timeout: 30s
+    retries:
+      attempts: 3
+      perTryTimeout: 10s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: user-service
+  
+  # Product Service Routes
+  - match:
+    - uri:
+        prefix: /api/v1/products
+    - uri:
+        prefix: /api/v1/inventory
+    route:
+    - destination:
+        host: product-service.microservices.svc.cluster.local
+        port:
+          number: 8081
+    timeout: 30s
+    retries:
+      attempts: 3
+      perTryTimeout: 10s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: product-service
+  
+  # Order Service Routes
+  - match:
+    - uri:
+        prefix: /api/v1/orders
+    route:
+    - destination:
+        host: order-service.microservices.svc.cluster.local
+        port:
+          number: 8082
+    timeout: 60s  # Longer timeout for order processing
+    retries:
+      attempts: 2
+      perTryTimeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: order-service
+  
+  # Payment Service Routes
+  - match:
+    - uri:
+        prefix: /api/v1/payments
+    route:
+    - destination:
+        host: payment-service.microservices.svc.cluster.local
+        port:
+          number: 8083
+    timeout: 45s
+    retries:
+      attempts: 2
+      perTryTimeout: 20s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: payment-service
+  
+  # Notification Service Routes
+  - match:
+    - uri:
+        prefix: /api/v1/notifications
+    route:
+    - destination:
+        host: notification-service.microservices.svc.cluster.local
+        port:
+          number: 8084
+    timeout: 30s
+    retries:
+      attempts: 3
+      perTryTimeout: 10s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: notification-service
+  
+  # Platform Tools Routes
+  - match:
+    - uri:
+        prefix: /platform/service-discovery
+    route:
+    - destination:
+        host: service-discovery.platform-tools.svc.cluster.local
+        port:
+          number: 8090
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: service-discovery
+  
+  - match:
+    - uri:
+        prefix: /platform/circuit-breaker
+    route:
+    - destination:
+        host: circuit-breaker.platform-tools.svc.cluster.local
+        port:
+          number: 8091
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: circuit-breaker
+  
+  - match:
+    - uri:
+        prefix: /platform/load-balancer
+    route:
+    - destination:
+        host: load-balancer.platform-tools.svc.cluster.local
+        port:
+          number: 8092
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+      response:
+        add:
+          x-service: load-balancer
+  
+  # Monitoring Routes
+  - match:
+    - uri:
+        prefix: /grafana
+    route:
+    - destination:
+        host: prometheus-operator-grafana.monitoring.svc.cluster.local
+        port:
+          number: 3000
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+  
+  - match:
+    - uri:
+        prefix: /prometheus
+    route:
+    - destination:
+        host: prometheus-operator-kube-p-prometheus.monitoring.svc.cluster.local
+        port:
+          number: 9090
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+  
+  - match:
+    - uri:
+        prefix: /jaeger
+    route:
+    - destination:
+        host: jaeger-query.monitoring.svc.cluster.local
+        port:
+          number: 16686
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+  
+  # Kiali Route
+  - match:
+    - uri:
+        prefix: /kiali
+    route:
+    - destination:
+        host: kiali.istio-system.svc.cluster.local
+        port:
+          number: 20001
+    timeout: 30s
+    headers:
+      request:
+        add:
+          x-forwarded-proto: https
+  
+  # Default route for health checks
+  - match:
+    - uri:
+        exact: /
+    route:
+    - destination:
+        host: user-service.microservices.svc.cluster.local
+        port:
+          number: 8080
+    rewrite:
+      uri: /health
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: microservices-dr
+  namespace: istio-system
+spec:
+  host: "*.local"
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: microservices-tls-secret
+  namespace: istio-system
+type: kubernetes.io/tls
+data:
+  tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCi4uLgotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0t  # Replace with actual certificate
+  tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCi4uLgotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0t  # Replace with actual private key

@@ -1,0 +1,199 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kong
+  labels:
+    istio-injection: enabled
+    name: kong
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kong-declarative-config
+  namespace: kong
+data:
+  kong.yml: |
+    _format_version: "3.0"
+    
+    services:
+    - name: user-service
+      url: http://user-service.microservices.svc.cluster.local:8080
+      tags: ["microservice"]
+      
+    - name: product-service
+      url: http://product-service.microservices.svc.cluster.local:8081
+      tags: ["microservice"]
+      
+    - name: order-service
+      url: http://order-service.microservices.svc.cluster.local:8082
+      tags: ["microservice"]
+      
+    - name: payment-service
+      url: http://payment-service.microservices.svc.cluster.local:8083
+      tags: ["microservice", "sensitive"]
+      
+    - name: notification-service
+      url: http://notification-service.microservices.svc.cluster.local:8084
+      tags: ["microservice"]
+
+    routes:
+    - name: user-service-route
+      service: user-service
+      paths: ["/api/v1/users"]
+      strip_path: false
+      
+    - name: product-service-route
+      service: product-service
+      paths: ["/api/v1/products"]
+      strip_path: false
+      
+    - name: order-service-route
+      service: order-service
+      paths: ["/api/v1/orders"]
+      strip_path: false
+      
+    - name: payment-service-route
+      service: payment-service
+      paths: ["/api/v1/payments", "/api/v1/refunds"]
+      strip_path: false
+      
+    - name: notification-service-route
+      service: notification-service
+      paths: ["/api/v1/notifications"]
+      strip_path: false
+
+    consumers:
+    - username: microservices-client
+      tags: ["internal"]
+      
+    - username: external-client
+      tags: ["external"]
+
+    plugins:
+    - name: rate-limiting
+      config:
+        minute: 100
+        hour: 1000
+        policy: local
+        
+    - name: cors
+      config:
+        origins: ["*"]
+        methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+        headers: ["Accept", "Accept-Version", "Content-Length", "Content-MD5", "Content-Type", "Date", "Authorization"]
+        exposed_headers: ["X-Auth-Token"]
+        credentials: true
+        max_age: 3600
+        
+    - name: request-id
+      config:
+        header_name: X-Request-ID
+        echo_downstream: true
+        
+    - name: correlation-id
+      config:
+        header_name: X-Correlation-ID
+        echo_downstream: true
+        
+    - name: prometheus
+      config:
+        per_consumer: true
+        status_code_metrics: true
+        latency_metrics: true
+        bandwidth_metrics: true
+        upstream_health_metrics: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kong-proxy
+  namespace: kong
+  labels:
+    app: kong
+    component: proxy
+spec:
+  type: LoadBalancer
+  ports:
+  - port: 80
+    targetPort: 8000
+    protocol: TCP
+    name: kong-proxy
+  - port: 443
+    targetPort: 8443
+    protocol: TCP
+    name: kong-proxy-ssl
+  selector:
+    app: kong
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kong-admin
+  namespace: kong
+  labels:
+    app: kong
+    component: admin
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8001
+    targetPort: 8001
+    protocol: TCP
+    name: kong-admin
+  selector:
+    app: kong
+---
+apiVersion: networking.istio.io/v1beta1
+kind: Gateway
+metadata:
+  name: kong-gateway
+  namespace: kong
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+  - port:
+      number: 80
+      name: http
+      protocol: HTTP
+    hosts:
+    - api.microservices.local
+  - port:
+      number: 443
+      name: https
+      protocol: HTTPS
+    tls:
+      mode: SIMPLE
+      credentialName: kong-tls-secret
+    hosts:
+    - api.microservices.local
+---
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: kong-vs
+  namespace: kong
+spec:
+  hosts:
+  - api.microservices.local
+  gateways:
+  - kong-gateway
+  http:
+  - match:
+    - uri:
+        prefix: /
+    route:
+    - destination:
+        host: kong-proxy.kong.svc.cluster.local
+        port:
+          number: 80
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kong-tls-secret
+  namespace: kong
+type: kubernetes.io/tls
+data:
+  tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCi4uLgotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0t
+  tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCi4uLgotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0t
